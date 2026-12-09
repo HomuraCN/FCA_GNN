@@ -41,6 +41,7 @@ class TrainConfig:
     topk: int | None = None
     edge_tiebreak: str = "intent"
     class_weights: str = "none"
+    device: str = "auto"
 
 
 @dataclass
@@ -89,6 +90,11 @@ def add_common_args(parser: argparse.ArgumentParser, *, default_experiment: str)
         choices=["none", "balanced"],
         default="none",
         help="Loss class weighting: balanced uses inverse train-split class frequency (for imbalanced datasets such as solar_flare_m).",
+    )
+    parser.add_argument(
+        "--device",
+        default="auto",
+        help="Execution device: auto (use CUDA if available), cpu, cuda, cuda:0, etc.",
     )
 
 
@@ -143,7 +149,35 @@ def config_from_args(args: argparse.Namespace, *, experiment: str, topk: int | N
         topk=topk,
         edge_tiebreak=getattr(args, "edge_tiebreak", "intent"),
         class_weights=getattr(args, "class_weights", "none"),
+        device=resolve_device(getattr(args, "device", "auto")),
     )
+
+
+def resolve_device(requested: str) -> str:
+    """Resolve requested device string ('auto', 'cpu', 'cuda', 'cuda:0', ...)."""
+    normalized = requested.strip().lower()
+    if normalized == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    target = torch.device(requested)
+    if target.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError(f"Requested CUDA device '{requested}', but CUDA is not available.")
+    return str(target)
+
+
+def move_to_device(obj, device: torch.device):
+    """Recursively move tensors, PyG Data objects, and nested dicts to target device."""
+    if isinstance(obj, (torch.Tensor, Data)):
+        return obj.to(device)
+    if isinstance(obj, dict):
+        return {key: move_to_device(value, device) for key, value in obj.items()}
+    return obj
+
+
+def format_device_info(device: torch.device) -> str:
+    if device.type == "cuda":
+        index = 0 if device.index is None else device.index
+        return f"{device} ({torch.cuda.get_device_name(index)})"
+    return str(device)
 
 
 def set_seed(seed: int) -> None:
@@ -297,8 +331,12 @@ class DualConceptTransformer(nn.Module):
 
 
 def train_adjacency(config: TrainConfig, *, with_cpe: bool) -> TrainResult:
+    device = torch.device(resolve_device(config.device))
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     set_seed(config.seed)
     data, num_classes = load_adjacency_data(config, with_cpe=with_cpe)
+    data = move_to_device(data, device)
     model = DualConceptTransformer(
         pos_in_channels=data.x_pos.shape[1],
         neg_in_channels=data.x_neg.shape[1],
@@ -306,9 +344,9 @@ def train_adjacency(config: TrainConfig, *, with_cpe: bool) -> TrainResult:
         out_channels=num_classes,
         heads=config.heads,
         dropout=config.dropout,
-    )
+    ).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
-    criterion = make_criterion(config, data.y, data.train_mask, num_classes)
+    criterion = make_criterion(config, data.y, data.train_mask, num_classes).to(device)
     return run_training_loop(
         config,
         model,
@@ -319,6 +357,7 @@ def train_adjacency(config: TrainConfig, *, with_cpe: bool) -> TrainResult:
         train_mask=data.train_mask,
         val_mask=data.val_mask,
         test_mask=data.test_mask,
+        device=device,
     )
 
 
@@ -590,8 +629,11 @@ class PositiveWeightedBipartiteTransformer(nn.Module):
 
 
 def train_bipartite(config: TrainConfig, *, with_cpe: bool) -> TrainResult:
+    device = torch.device(resolve_device(config.device))
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     set_seed(config.seed)
-    batch = load_bipartite_batch(config, with_cpe=with_cpe)
+    batch = move_to_device(load_bipartite_batch(config, with_cpe=with_cpe), device)
     model = DualWeightedBipartiteTransformer(
         pos_object_in_channels=batch["x_pos"].shape[1],
         neg_object_in_channels=batch["x_neg"].shape[1],
@@ -601,9 +643,9 @@ def train_bipartite(config: TrainConfig, *, with_cpe: bool) -> TrainResult:
         out_channels=batch["num_classes"],
         heads=config.heads,
         dropout=config.dropout,
-    )
+    ).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
-    criterion = make_criterion(config, batch["y"], batch["train_mask"], batch["num_classes"])
+    criterion = make_criterion(config, batch["y"], batch["train_mask"], batch["num_classes"]).to(device)
     return run_training_loop(
         config,
         model,
@@ -614,12 +656,16 @@ def train_bipartite(config: TrainConfig, *, with_cpe: bool) -> TrainResult:
         train_mask=batch["train_mask"],
         val_mask=batch["val_mask"],
         test_mask=batch["test_mask"],
+        device=device,
     )
 
 
 def train_positive_bipartite(config: TrainConfig, *, with_cpe: bool) -> TrainResult:
+    device = torch.device(resolve_device(config.device))
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     set_seed(config.seed)
-    batch = load_positive_bipartite_batch(config, with_cpe=with_cpe)
+    batch = move_to_device(load_positive_bipartite_batch(config, with_cpe=with_cpe), device)
     model = PositiveWeightedBipartiteTransformer(
         object_in_channels=batch["x_pos"].shape[1],
         concept_channels=batch["pos_concept_x"].shape[1],
@@ -627,9 +673,9 @@ def train_positive_bipartite(config: TrainConfig, *, with_cpe: bool) -> TrainRes
         out_channels=batch["num_classes"],
         heads=config.heads,
         dropout=config.dropout,
-    )
+    ).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
-    criterion = make_criterion(config, batch["y"], batch["train_mask"], batch["num_classes"])
+    criterion = make_criterion(config, batch["y"], batch["train_mask"], batch["num_classes"]).to(device)
     return run_training_loop(
         config,
         model,
@@ -640,6 +686,7 @@ def train_positive_bipartite(config: TrainConfig, *, with_cpe: bool) -> TrainRes
         train_mask=batch["train_mask"],
         val_mask=batch["val_mask"],
         test_mask=batch["test_mask"],
+        device=device,
     )
 
 
@@ -675,6 +722,7 @@ def run_training_loop(
     train_mask: torch.Tensor,
     val_mask: torch.Tensor,
     test_mask: torch.Tensor,
+    device: torch.device | None = None,
 ) -> TrainResult:
     run_dir = make_run_dir(config)
     writer = SummaryWriter(str(run_dir))
@@ -684,9 +732,10 @@ def run_training_loop(
     test_at_best_val = (0.0, 0.0)
     final_train_acc = final_val_acc = final_test_acc = 0.0
     final_val_macro_f1 = final_test_macro_f1 = 0.0
+    device_label = format_device_info(device) if device is not None else "cpu"
 
     print(f"TensorBoard log dir: {run_dir}")
-    print(f"Start training: {config.experiment}, epochs={config.epochs}")
+    print(f"Start training: {config.experiment}, epochs={config.epochs}, device={device_label}")
 
     try:
         with epoch_metrics_path.open("w", newline="", encoding="utf-8") as f:
