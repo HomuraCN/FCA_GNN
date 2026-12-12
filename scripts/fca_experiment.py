@@ -42,6 +42,7 @@ class TrainConfig:
     edge_tiebreak: str = "intent"
     class_weights: str = "none"
     device: str = "auto"
+    concept_feature_mode: str = "cpe"
 
 
 @dataclass
@@ -95,6 +96,16 @@ def add_common_args(parser: argparse.ArgumentParser, *, default_experiment: str)
         "--device",
         default="auto",
         help="Execution device: auto (use CUDA if available), cpu, cuda, cuda:0, etc.",
+    )
+    parser.add_argument(
+        "--concept-feature-mode",
+        choices=["cpe", "ones", "no_depth"],
+        default="cpe",
+        help=(
+            "Concept node feature mode: cpe (12-dim concept CPE), "
+            "ones (replace with all-1.0 tensor after topK tie-break), "
+            "no_depth (zero out grading/depth columns and keep support/intent/specificity)."
+        ),
     )
 
 
@@ -150,6 +161,7 @@ def config_from_args(args: argparse.Namespace, *, experiment: str, topk: int | N
         edge_tiebreak=getattr(args, "edge_tiebreak", "intent"),
         class_weights=getattr(args, "class_weights", "none"),
         device=resolve_device(getattr(args, "device", "auto")),
+        concept_feature_mode=getattr(args, "concept_feature_mode", "cpe"),
     )
 
 
@@ -444,6 +456,21 @@ def load_bipartite_edges(
     }
 
 
+def apply_concept_feature_mode(concept_x: torch.Tensor, mode: str) -> torch.Tensor:
+    """Transform concept node features after topK edge selection without affecting tie-breaking."""
+    if mode == "cpe":
+        return concept_x
+    if mode == "ones":
+        return torch.ones_like(concept_x)
+    if mode == "no_depth":
+        if concept_x.shape[1] <= 3:
+            raise ValueError(f"Expected >3 concept feature columns for no_depth, got {concept_x.shape[1]}")
+        masked = concept_x.clone()
+        masked[:, :-3] = 0.0
+        return masked
+    raise ValueError(f"Unsupported concept_feature_mode: {mode}")
+
+
 def load_bipartite_batch(config: TrainConfig, *, with_cpe: bool) -> dict:
     x_raw = load_feature_matrix(config.input_dir / f"{config.dataset}.data.cleaned.csv")
     num_objects = x_raw.shape[0]
@@ -476,6 +503,8 @@ def load_bipartite_batch(config: TrainConfig, *, with_cpe: bool) -> dict:
         concept_intent_sizes=neg_concept_x[:, -2].numpy(),
         tiebreak=config.edge_tiebreak,
     )
+    pos_concept_x = apply_concept_feature_mode(pos_concept_x, config.concept_feature_mode)
+    neg_concept_x = apply_concept_feature_mode(neg_concept_x, config.concept_feature_mode)
 
     labels = load_labels(config.input_dir, config.dataset, num_objects)
     encoder = LabelEncoder()
@@ -483,7 +512,7 @@ def load_bipartite_batch(config: TrainConfig, *, with_cpe: bool) -> dict:
     y = torch.tensor(y_numpy, dtype=torch.long)
     train_mask, val_mask, test_mask = make_masks(num_objects, config.seed)
 
-    print(f"topK={config.topk}")
+    print(f"topK={config.topk}, concept_feature_mode={config.concept_feature_mode}")
     print(f"object feature dim: {x_raw.shape[1]}")
     print(f"positive concept nodes: {pos_concept_x.shape[0]}, edges: {pos_edges['kept_edge_count']}/{pos_edges['original_edge_count']}")
     print(f"negative concept nodes: {neg_concept_x.shape[0]}, edges: {neg_edges['kept_edge_count']}/{neg_edges['original_edge_count']}")
@@ -523,6 +552,7 @@ def load_positive_bipartite_batch(config: TrainConfig, *, with_cpe: bool) -> dic
         concept_intent_sizes=pos_concept_x[:, -2].numpy(),
         tiebreak=config.edge_tiebreak,
     )
+    pos_concept_x = apply_concept_feature_mode(pos_concept_x, config.concept_feature_mode)
 
     labels = load_labels(config.input_dir, config.dataset, num_objects)
     encoder = LabelEncoder()
@@ -530,7 +560,7 @@ def load_positive_bipartite_batch(config: TrainConfig, *, with_cpe: bool) -> dic
     y = torch.tensor(y_numpy, dtype=torch.long)
     train_mask, val_mask, test_mask = make_masks(num_objects, config.seed)
 
-    print(f"topK={config.topk}")
+    print(f"topK={config.topk}, concept_feature_mode={config.concept_feature_mode}")
     print(f"object feature dim: {x_raw.shape[1]}")
     print(f"positive concept nodes: {pos_concept_x.shape[0]}, edges: {pos_edges['kept_edge_count']}/{pos_edges['original_edge_count']}")
 

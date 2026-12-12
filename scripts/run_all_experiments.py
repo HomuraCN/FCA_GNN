@@ -41,6 +41,16 @@ def main() -> None:
         help="Skip adjacency-matrix experiments 12/12_2 and run only bipartite 14_2/14_4/14_3.",
     )
     parser.add_argument(
+        "--suite-mode",
+        choices=["legacy", "scheme_b"],
+        default="legacy",
+        help=(
+            "Experiment suite to run: legacy runs 12_*/14_2/14_4/14_3; "
+            "scheme_b runs 15_1 (dual+concept CPE), 15_2 (dual+ones), and 15_3 (pos-only+concept CPE) "
+            "with pure object features X."
+        ),
+    )
+    parser.add_argument(
         "--seeds",
         type=int,
         nargs="+",
@@ -56,6 +66,27 @@ def main() -> None:
         args.seed = seed
         if len(seeds) > 1:
             print(f"===== seed {seed} =====")
+
+        if args.suite_mode == "scheme_b":
+            print("Running Scheme B suite: 15_1 (dual+CPE), 15_2 (dual+ones), 15_3 (pos-only+CPE)")
+            for topk in args.topk:
+                config = config_from_args(args, experiment="15_1_bipartite_dual_cpe", topk=topk)
+                config.hidden_channels = args.bipartite_hidden_channels
+                config.concept_feature_mode = "cpe"
+                results.append(train_bipartite(config, with_cpe=False))
+
+            for topk in args.topk:
+                config = config_from_args(args, experiment="15_2_bipartite_dual_no_cpe_ones", topk=topk)
+                config.hidden_channels = args.bipartite_hidden_channels
+                config.concept_feature_mode = "ones"
+                results.append(train_bipartite(config, with_cpe=False))
+
+            for topk in args.topk:
+                config = config_from_args(args, experiment="15_3_bipartite_pos_only_cpe", topk=topk)
+                config.hidden_channels = args.bipartite_hidden_channels
+                config.concept_feature_mode = "cpe"
+                results.append(train_positive_bipartite(config, with_cpe=False))
+            continue
 
         if args.skip_adjacency:
             print("Skipping adjacency-matrix experiments: 12_with_cpe and 12_without_cpe")
