@@ -42,12 +42,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--suite-mode",
-        choices=["legacy", "scheme_b"],
+        choices=["legacy", "scheme_b", "scheme_b_scalar"],
         default="legacy",
         help=(
             "Experiment suite to run: legacy runs 12_*/14_2/14_4/14_3; "
-            "scheme_b runs 15_1 (dual+concept CPE), 15_2 (dual+ones), and 15_3 (pos-only+concept CPE) "
-            "with pure object features X."
+            "scheme_b runs 15_1 (dual+12d CPE), 15_2 (dual+12d ones), 15_3 (pos-only+12d CPE); "
+            "scheme_b_scalar runs 16_1 (dual+4d scalar CPE), 16_2 (dual+4d ones), "
+            "and 16_3 (pos-only+4d scalar CPE) with pure object features X."
         ),
     )
     parser.add_argument(
@@ -85,6 +86,30 @@ def main() -> None:
                 config = config_from_args(args, experiment="15_3_bipartite_pos_only_cpe", topk=topk)
                 config.hidden_channels = args.bipartite_hidden_channels
                 config.concept_feature_mode = "cpe"
+                results.append(train_positive_bipartite(config, with_cpe=False))
+            continue
+
+        if args.suite_mode == "scheme_b_scalar":
+            print(
+                "Running Scheme B scalar suite: "
+                "16_1 (dual+4d CPE), 16_2 (dual+4d ones), 16_3 (pos-only+4d CPE)"
+            )
+            for topk in args.topk:
+                config = config_from_args(args, experiment="16_1_bipartite_dual_cpe4", topk=topk)
+                config.hidden_channels = args.bipartite_hidden_channels
+                config.concept_feature_mode = "scalar4"
+                results.append(train_bipartite(config, with_cpe=False))
+
+            for topk in args.topk:
+                config = config_from_args(args, experiment="16_2_bipartite_dual_no_cpe_ones4", topk=topk)
+                config.hidden_channels = args.bipartite_hidden_channels
+                config.concept_feature_mode = "ones4"
+                results.append(train_bipartite(config, with_cpe=False))
+
+            for topk in args.topk:
+                config = config_from_args(args, experiment="16_3_bipartite_pos_only_cpe4", topk=topk)
+                config.hidden_channels = args.bipartite_hidden_channels
+                config.concept_feature_mode = "scalar4"
                 results.append(train_positive_bipartite(config, with_cpe=False))
             continue
 

@@ -99,12 +99,14 @@ def add_common_args(parser: argparse.ArgumentParser, *, default_experiment: str)
     )
     parser.add_argument(
         "--concept-feature-mode",
-        choices=["cpe", "ones", "no_depth"],
+        choices=["cpe", "ones", "no_depth", "scalar4", "ones4"],
         default="cpe",
         help=(
-            "Concept node feature mode: cpe (12-dim concept CPE), "
-            "ones (replace with all-1.0 tensor after topK tie-break), "
-            "no_depth (zero out grading/depth columns and keep support/intent/specificity)."
+            "Concept node feature mode: cpe (full 12-dim concept CPE), "
+            "ones (12-dim all-1.0 after topK tie-break), "
+            "no_depth (12-dim with grading/depth columns zeroed), "
+            "scalar4 (last 4 scalar cols: norm_depth, support, intent_size, specificity), "
+            "ones4 (4-dim all-1.0 matching scalar4 parameter count)."
         ),
     )
 
@@ -468,6 +470,12 @@ def apply_concept_feature_mode(concept_x: torch.Tensor, mode: str) -> torch.Tens
         masked = concept_x.clone()
         masked[:, :-3] = 0.0
         return masked
+    if mode == "scalar4":
+        if concept_x.shape[1] < 4:
+            raise ValueError(f"Expected >=4 concept feature columns for scalar4, got {concept_x.shape[1]}")
+        return concept_x[:, -4:].contiguous()
+    if mode == "ones4":
+        return torch.ones((concept_x.shape[0], 4), dtype=concept_x.dtype)
     raise ValueError(f"Unsupported concept_feature_mode: {mode}")
 
 
@@ -512,7 +520,7 @@ def load_bipartite_batch(config: TrainConfig, *, with_cpe: bool) -> dict:
     y = torch.tensor(y_numpy, dtype=torch.long)
     train_mask, val_mask, test_mask = make_masks(num_objects, config.seed)
 
-    print(f"topK={config.topk}, concept_feature_mode={config.concept_feature_mode}")
+    print(f"topK={config.topk}, concept_feature_mode={config.concept_feature_mode}, concept_dim={pos_concept_x.shape[1]}")
     print(f"object feature dim: {x_raw.shape[1]}")
     print(f"positive concept nodes: {pos_concept_x.shape[0]}, edges: {pos_edges['kept_edge_count']}/{pos_edges['original_edge_count']}")
     print(f"negative concept nodes: {neg_concept_x.shape[0]}, edges: {neg_edges['kept_edge_count']}/{neg_edges['original_edge_count']}")
@@ -560,7 +568,7 @@ def load_positive_bipartite_batch(config: TrainConfig, *, with_cpe: bool) -> dic
     y = torch.tensor(y_numpy, dtype=torch.long)
     train_mask, val_mask, test_mask = make_masks(num_objects, config.seed)
 
-    print(f"topK={config.topk}, concept_feature_mode={config.concept_feature_mode}")
+    print(f"topK={config.topk}, concept_feature_mode={config.concept_feature_mode}, concept_dim={pos_concept_x.shape[1]}")
     print(f"object feature dim: {x_raw.shape[1]}")
     print(f"positive concept nodes: {pos_concept_x.shape[0]}, edges: {pos_edges['kept_edge_count']}/{pos_edges['original_edge_count']}")
 
